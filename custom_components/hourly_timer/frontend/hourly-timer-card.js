@@ -14,6 +14,9 @@
  * While a timer runs or waits, −/+ add or take away one step from it, to the
  * second (the integration's `hourly_timer.extend` action).
  *
+ * While the device is on, the card shows how long it has been on (from the
+ * device's last state change; `show_on_time: false` hides it).
+ *
  * The card is compact by default. `show_controls` adds −/+ buttons,
  * `show_presets` adds quick time chips and `show_hints` adds a help line.
  *
@@ -59,6 +62,16 @@ const formatCountdown = (seconds) => {
   const sec = s % 60;
   const pad = (n) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+};
+
+/** A rough length of time for text: "<1 min", "25 min", "1 h 5 min", "2 d 3 h". */
+const formatElapsed = (seconds) => {
+  const m = Math.floor(Math.max(0, seconds) / 60);
+  if (m < 1) return "<1 min";
+  if (m < 24 * 60) return formatMinutes(m);
+  const d = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  return h === 0 ? `${d} d` : `${d} d ${h} h`;
 };
 
 const formatClock = (ms) =>
@@ -121,6 +134,7 @@ class HourlyTimerCard extends HTMLElement {
       show_controls: false,
       show_presets: userPresets,
       show_hints: false,
+      show_on_time: true,
       ...config,
       presets: Array.isArray(config.presets) ? config.presets : DEFAULT_PRESETS,
     };
@@ -189,6 +203,7 @@ class HourlyTimerCard extends HTMLElement {
         { name: "show_controls", selector: { boolean: {} } },
         { name: "show_presets", selector: { boolean: {} } },
         { name: "show_hints", selector: { boolean: {} } },
+        { name: "show_on_time", selector: { boolean: {} } },
       ],
       computeLabel: (s) => ({
         entity: "Timer entity",
@@ -202,6 +217,7 @@ class HourlyTimerCard extends HTMLElement {
         show_controls: "Show −/+ buttons",
         show_presets: "Show quick times",
         show_hints: "Show hints",
+        show_on_time: "Show how long the device has been on",
       })[s.name],
       computeHelper: (s) => (s.name === "show_presets" ? "Times come from the presets option (default 15, 30, 60 min)" : undefined),
     };
@@ -304,6 +320,20 @@ class HourlyTimerCard extends HTMLElement {
       }
     }
     return real;
+  }
+
+  /**
+   * Seconds the controlled device has been on, from its last state change,
+   * or null when it is off, unknown or we just toggled it (the old time would show).
+   */
+  _onSeconds() {
+    if (this.config.show_on_time === false || this._targetPending) return null;
+    const id = this._targetId;
+    const t = id && this._hass.states[id];
+    if (!t || ["off", "unavailable", "unknown"].includes(t.state) || !t.last_changed) return null;
+    const since = new Date(t.last_changed).getTime();
+    if (Number.isNaN(since)) return null;
+    return Math.max(0, (Date.now() - since) / 1000);
   }
 
   _toggleTarget(on) {
@@ -442,7 +472,7 @@ class HourlyTimerCard extends HTMLElement {
         .cap { font-size: clamp(11px, 5cqw, 13px); color: var(--secondary-text-color); min-height: 1.2em; }
         .big { font-size: clamp(24px, 12cqw, 42px); font-weight: 500; line-height: 1.1; color: var(--primary-text-color); font-variant-numeric: tabular-nums; white-space: nowrap; }
         .sub { font-size: clamp(11px, 5cqw, 14px); color: var(--secondary-text-color); min-height: 1.3em; white-space: nowrap; }
-        @container (max-width: 200px) { .sub-prefix { display: none; } .sub { font-size: 10px; } .cap { display: none; } }
+        @container (max-width: 200px) { .sub-prefix { display: none; } .sub { font-size: 10px; } .cap:not(.keep) { display: none; } .cap { font-size: 10px; } }
         .center-tap {
           position: absolute; left: 25.5%; top: 25.5%; width: 49%; aspect-ratio: 1; border-radius: 50%;
           border: none; background: transparent; cursor: pointer; padding: 0; -webkit-tap-highlight-color: transparent;
@@ -821,6 +851,7 @@ class HourlyTimerCard extends HTMLElement {
 
     els.subPrefix.textContent = "";
     els.cap.textContent = "";
+    els.cap.classList.remove("keep");
     els.hint.textContent = "";
     els.subWrap.classList.remove("warn");
     els.centerTap.hidden = true;
@@ -918,6 +949,8 @@ class HourlyTimerCard extends HTMLElement {
         els.big.textContent = formatCountdown((v.endAt - now) / 1000);
         els.subPrefix.textContent = "Off at ";
         els.sub.textContent = formatClock(v.endAt);
+        const on = this._onSeconds();
+        if (on !== null) els.cap.textContent = `On for ${formatElapsed(on)}`;
         this._startTick();
       }
       return;
@@ -925,7 +958,16 @@ class HourlyTimerCard extends HTMLElement {
 
     this._stopTick();
     if (manual) {
-      els.big.textContent = "On";
+      // The time it has been on counts up in place of the countdown.
+      const on = this._onSeconds();
+      if (on === null) {
+        els.big.textContent = "On";
+      } else {
+        els.cap.textContent = "On for";
+        els.cap.classList.add("keep"); // the number alone wouldn't say what it is
+        els.big.textContent = on < 86400 ? formatCountdown(on) : formatElapsed(on);
+        this._startTick();
+      }
       els.sub.textContent = "No timer";
       els.subWrap.classList.add("warn");
       els.stop.hidden = false;
@@ -1131,7 +1173,13 @@ class HourlyTimerCard extends HTMLElement {
       this._stopTick();
       tile.classList.add("active", "manual");
       setProg(1);
-      els.state.textContent = "On · No timer";
+      const on = this._onSeconds();
+      if (on === null) {
+        els.state.textContent = "On · No timer";
+      } else {
+        els.state.textContent = `On ${formatElapsed(on)} · No timer`;
+        this._startTick();
+      }
       els.state.classList.add("warn");
     } else {
       this._stopTick();
