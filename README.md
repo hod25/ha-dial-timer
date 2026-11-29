@@ -98,6 +98,7 @@ The card is compact by default: just the dial. Turn on `show_controls` for **−
 | `presets` | `[15, 30, 60]` | Minutes for the quick-time buttons. |
 | `show_hints` | `false` | Show a help line under the dial. |
 | `show_on_time` | `true` | While the device is on, show how long it has been on: counting up in the middle of the dial when there is no timer, and above the countdown when there is one. It is taken from the device's last state change, so it starts again after a Home Assistant restart. |
+| `hold_action` | `more-info` | What a long press on the dial's center or on the tile does. By default it opens Home Assistant's more-info dialog for the device the timer controls. It takes Home Assistant's usual actions (`navigate`, `toggle`, `perform-action`…), and `action: none` turns it off. |
 | `center_tap` | `toggle` | `toggle`: tapping the center turns the device on or off without a timer. `none`: the center does nothing. Use `none` for devices that must never stay on without a timer, like a water heater. |
 
 To change the ring color, set `--hourly-timer-color` with [card-mod](https://github.com/thomasloven/lovelace-card-mod) or a theme.

@@ -17,6 +17,10 @@
  * While the device is on, the card shows how long it has been on (from the
  * device's last state change; `show_on_time: false` hides it).
  *
+ * A long press (on the dial's center or the tile) opens Home Assistant's
+ * more-info dialog for the device, like the built-in cards. `hold_action`
+ * takes Home Assistant's usual action config (`action: none` turns it off).
+ *
  * The card is compact by default. `show_controls` adds −/+ buttons,
  * `show_presets` adds quick time chips and `show_hints` adds a help line.
  *
@@ -41,6 +45,8 @@ const START_ANGLE = 135; // degrees, SVG coordinates (clockwise from +x)
 const SWEEP = 270;
 const COMMIT_DELAY = 800; // ms after the last change before it is applied
 const MINUTE = 60000;
+const HOLD_TIME = 500; // ms for a long press
+const HOLD_SLOP = 10; // px the pointer may move during a long press
 
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({
@@ -204,6 +210,7 @@ class HourlyTimerCard extends HTMLElement {
         { name: "show_presets", selector: { boolean: {} } },
         { name: "show_hints", selector: { boolean: {} } },
         { name: "show_on_time", selector: { boolean: {} } },
+        { name: "hold_action", selector: { ui_action: { default_action: "more-info" } } },
       ],
       computeLabel: (s) => ({
         entity: "Timer entity",
@@ -218,6 +225,7 @@ class HourlyTimerCard extends HTMLElement {
         show_presets: "Show quick times",
         show_hints: "Show hints",
         show_on_time: "Show how long the device has been on",
+        hold_action: "Long press",
       })[s.name],
       computeHelper: (s) => (s.name === "show_presets" ? "Times come from the presets option (default 15, 30, 60 min)" : undefined),
     };
@@ -581,6 +589,13 @@ class HourlyTimerCard extends HTMLElement {
 
   _bindEvents() {
     const els = this._els;
+    this._bindHold(this.shadowRoot.querySelector("ha-card"), (e) => {
+      // Buttons keep their own job; the ring keeps dragging.
+      const button = e.target.closest && e.target.closest("button");
+      if (button && button !== els.centerTap) return false;
+      if (e.target.closest && e.target.closest(".dial") && this._handleAt(e)) return false;
+      return true;
+    });
 
     els.dial.addEventListener("pointerdown", (e) => {
       if (!this._available) return;
@@ -634,6 +649,7 @@ class HourlyTimerCard extends HTMLElement {
       this._send();
     });
     els.centerTap.addEventListener("click", () => {
+      if (this._swallowClick()) return;
       if (!this._available || !this._centerTapEnabled) return;
       const mode = this._view().mode;
       if (mode === "idle") this._toggleTarget(true);
@@ -649,6 +665,73 @@ class HourlyTimerCard extends HTMLElement {
         duration: Math.max(0, Math.round(Number(chip.dataset.minutes))),
       };
       this._send();
+    });
+  }
+
+  /**
+   * Long press on `el` runs the hold action. `accept(e)` says whether a press
+   * may become a long press. The click that follows a long press is swallowed.
+   */
+  _bindHold(el, accept) {
+    let timer = null;
+    let origin = null;
+    const cancel = () => {
+      clearTimeout(timer);
+      timer = null;
+    };
+    el.addEventListener("pointerdown", (e) => {
+      cancel();
+      // A new press: the last long press's click (if it ever comes) is gone.
+      this._heldAt = null;
+      if (e.button !== 0 || this._holdAction().action === "none" || !accept(e)) return;
+      origin = [e.clientX, e.clientY];
+      timer = setTimeout(() => {
+        timer = null;
+        this._heldAt = Date.now();
+        this._runHoldAction();
+      }, HOLD_TIME);
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (timer && Math.hypot(e.clientX - origin[0], e.clientY - origin[1]) > HOLD_SLOP) cancel();
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach((t) => el.addEventListener(t, cancel));
+    // A long press on a phone would otherwise open the browser's menu.
+    el.addEventListener("contextmenu", (e) => {
+      if (this._holdAction().action !== "none") e.preventDefault();
+    });
+  }
+
+  /** True (once) for the click that ends a long press. */
+  _swallowClick() {
+    if (this._heldAt && Date.now() - this._heldAt < 1500) {
+      this._heldAt = null;
+      return true;
+    }
+    return false;
+  }
+
+  /** The device for more-info: the controlled device, else the timer entity. */
+  get _moreInfoEntity() {
+    return this._targetId || this.config.entity;
+  }
+
+  _holdAction() {
+    return { action: "more-info", ...(this.config.hold_action || {}) };
+  }
+
+  _runHoldAction() {
+    const action = this._holdAction();
+    if (action.action === "none") return;
+    const fire = (type, detail) =>
+      this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+    if (action.action === "more-info") {
+      fire("hass-more-info", { entityId: action.entity || this._moreInfoEntity });
+      return;
+    }
+    // Other actions (navigate, toggle, perform-action…) go to Home Assistant's handler.
+    fire("hass-action", {
+      config: { entity: this._moreInfoEntity, hold_action: action },
+      action: "hold",
     });
   }
 
@@ -1092,7 +1175,10 @@ class HourlyTimerCard extends HTMLElement {
       dialog: $("dialog"), dlgTitle: $("dlg-title"), dlgBody: $("dlg-body"), close: $("close"),
     };
     const els = this._els;
-    els.tile.addEventListener("click", () => this._openPopup());
+    this._bindHold(els.tile, () => true);
+    els.tile.addEventListener("click", () => {
+      if (!this._swallowClick()) this._openPopup();
+    });
     els.tile.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -1104,6 +1190,9 @@ class HourlyTimerCard extends HTMLElement {
     els.dialog.addEventListener("click", (e) => {
       if (e.target === els.dialog) els.dialog.close();
     });
+    // Home Assistant's dialogs can't show above this modal one: close it first.
+    ["hass-more-info", "hass-action"].forEach((t) =>
+      els.dialog.addEventListener(t, () => els.dialog.close()));
     els.dialog.addEventListener("close", () => {
       els.dlgBody.innerHTML = "";
       this._popupCard = null;
