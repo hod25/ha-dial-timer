@@ -30,6 +30,13 @@
  *
  * Works with the integration's `number.*_timer_duration` entity (recommended)
  * or with any `input_number` (without scheduling or countdown).
+ *
+ * It also drives a device's own countdown (a `number` with device class
+ * `duration`, such as a Tuya socket's Countdown), so the device turns itself
+ * off even if Home Assistant is down. The card links it to the device's switch
+ * (found on the same device, or set with `target`), turns the switch on first,
+ * converts the entity's unit (s/min/h) and clears the countdown whenever it
+ * turns the switch off, so a countdown left behind can't turn it back on.
  */
 
 (() => {
@@ -45,6 +52,10 @@ const START_ANGLE = 135; // degrees, SVG coordinates (clockwise from +x)
 const SWEEP = 270;
 const COMMIT_DELAY = 800; // ms after the last change before it is applied
 const MINUTE = 60000;
+const UNIT_SECONDS = { s: 1, min: 60, h: 3600, d: 86400 };
+// Domains a device countdown can belong to (the entity it turns on and off).
+const TARGET_DOMAINS = ["switch", "light", "fan"];
+const TARGET_WAIT = 5000; // ms to wait for the device to report it turned on
 const HOLD_TIME = 500; // ms for a long press
 const HOLD_SLOP = 10; // px the pointer may move during a long press
 
@@ -175,6 +186,7 @@ class HourlyTimerCard extends HTMLElement {
     return {
       schema: [
         { name: "entity", required: true, selector: { entity: { domain: ["number", "input_number"] } } },
+        { name: "target", selector: { entity: { domain: TARGET_DOMAINS } } },
         { name: "title", selector: { text: {} } },
         {
           name: "layout",
@@ -214,6 +226,7 @@ class HourlyTimerCard extends HTMLElement {
       ],
       computeLabel: (s) => ({
         entity: "Timer entity",
+        target: "Device (for a device countdown)",
         title: "Title",
         layout: "Layout",
         icon: "Icon (tile)",
@@ -227,7 +240,10 @@ class HourlyTimerCard extends HTMLElement {
         show_on_time: "Show how long the device has been on",
         hold_action: "Long press",
       })[s.name],
-      computeHelper: (s) => (s.name === "show_presets" ? "Times come from the presets option (default 15, 30, 60 min)" : undefined),
+      computeHelper: (s) => ({
+        show_presets: "Times come from the presets option (default 15, 30, 60 min)",
+        target: "Only for a device's own countdown (e.g. a Tuya socket's Countdown). Found by itself when the device has one switch.",
+      })[s.name],
     };
   }
 
@@ -270,16 +286,56 @@ class HourlyTimerCard extends HTMLElement {
     return Boolean(s) && "target_entity" in s.attributes && this.config.entity.startsWith("number.");
   }
 
+  /**
+   * Seconds in one unit of the entity's value. The integration's entity and
+   * input_number are minutes; another number (a device countdown) says its unit.
+   */
+  get _unitSeconds() {
+    const s = this._stateObj;
+    if (!s || "target_entity" in s.attributes || !this.config.entity.startsWith("number.")) return 60;
+    return UNIT_SECONDS[s.attributes.unit_of_measurement] || 60;
+  }
+
+  /** The entity's max in minutes. */
+  get _entityMaxMinutes() {
+    const attrs = (this._stateObj && this._stateObj.attributes) || {};
+    if (attrs.max === undefined || attrs.max === null) return 1440;
+    return (Number(attrs.max) * this._unitSeconds) / 60 || 1440;
+  }
+
   /** Largest value on the ring: the card option, capped by the entity's max. */
   get _max() {
-    const attrs = (this._stateObj && this._stateObj.attributes) || {};
-    const entityMax = Number(attrs.max ?? 1440) || 1440;
-    return Math.min(entityMax, Number(this.config.max_minutes) || 240);
+    return Math.min(this._entityMaxMinutes, Number(this.config.max_minutes) || 240);
   }
 
   get _step() {
     const attrs = (this._stateObj && this._stateObj.attributes) || {};
-    return Math.max(Number(this.config.dial_step) || 1, Number(attrs.step ?? 1) || 1);
+    const entityStep = Math.ceil(((Number(attrs.step ?? 1) || 1) * this._unitSeconds) / 60);
+    return Math.max(Number(this.config.dial_step) || 1, entityStep);
+  }
+
+  /** A device's own countdown (not the integration's entity), linked to the device it switches. */
+  get _isDeviceCountdown() {
+    const s = this._stateObj;
+    return Boolean(s) && this.config.entity.startsWith("number.") && !("target_entity" in s.attributes) && Boolean(this._targetId);
+  }
+
+  /**
+   * The switch, light or fan on the same device as a countdown entity, when
+   * there is exactly one. `count` tells the card to ask for `target` instead.
+   */
+  _autoTarget() {
+    const reg = this._hass && this._hass.entities;
+    const s = this._stateObj;
+    const own = reg && reg[this.config.entity];
+    if (!own || !own.device_id || !s || s.attributes.device_class !== "duration") return { id: null, count: 0 };
+    if (this._autoTargetCache && this._autoTargetCache.reg === reg) return this._autoTargetCache;
+    const found = Object.values(reg).filter(
+      (e) => e.device_id === own.device_id && !e.entity_category && !e.hidden &&
+        TARGET_DOMAINS.includes(e.entity_id.split(".")[0])
+    );
+    this._autoTargetCache = { reg, id: found.length === 1 ? found[0].entity_id : null, count: found.length };
+    return this._autoTargetCache;
   }
 
   /**
@@ -295,18 +351,38 @@ class HourlyTimerCard extends HTMLElement {
     const startAt = a.starts_at ? new Date(a.starts_at).getTime() : null;
     if (startAt && endAt && startAt > now) return { mode: "scheduled", startAt, endAt };
     if (endAt && endAt > now) return { mode: "running", startAt: now, endAt };
+    if (this._isDeviceCountdown) {
+      // The device reports the value it was set to and 0 when it ends, so the
+      // end is counted from the last change (it resets if Home Assistant restarts).
+      // A countdown while the device is off would turn it on: not a timer to show.
+      const v = Number(s.state) || 0;
+      if (v > 0 && this._targetOn()) {
+        const since = new Date(s.last_changed).getTime();
+        const end = (Number.isNaN(since) ? now : since) + v * this._unitSeconds * 1000;
+        if (end > now) return { mode: "running", startAt: now, endAt: end };
+      }
+      return { mode: "idle" };
+    }
     if (!a.ends_at && !("target_entity" in a)) {
       // input_number fallback: a non-zero value means running, no end time known.
       const v = Number(s.state) || 0;
-      if (v > 0) return { mode: "running", startAt: now, endAt: now + v * MINUTE, approximate: true };
+      if (v > 0) {
+        return { mode: "running", startAt: now, endAt: now + v * this._unitSeconds * 1000, approximate: true };
+      }
     }
     return { mode: "idle" };
   }
 
-  /** The device the timer controls (only known for the integration's entity). */
+  /**
+   * The device the timer controls: the integration's target, or for a device
+   * countdown the `target` option or the one switch on the same device.
+   */
   get _targetId() {
     const s = this._stateObj;
-    return (s && s.attributes.target_entity) || null;
+    if (!s) return null;
+    if (s.attributes.target_entity) return s.attributes.target_entity;
+    if (!this.config.entity.startsWith("number.")) return null;
+    return this.config.target || this._autoTarget().id;
   }
 
   get _centerTapEnabled() {
@@ -349,8 +425,14 @@ class HourlyTimerCard extends HTMLElement {
     if (!id) return;
     this._targetPending = { want: on ? "on" : "off", until: Date.now() + 4000 };
     this._update();
-    this._hass
-      .callService(id.split(".")[0], on ? "turn_on" : "turn_off", { entity_id: id })
+    // On or off without a timer: clear a device countdown first, or it would
+    // switch the device again later.
+    const s = this._stateObj;
+    const clear = this._isDeviceCountdown && Number(s.state) > 0
+      ? this._hass.callService("number", "set_value", { entity_id: this.config.entity, value: 0 })
+      : Promise.resolve();
+    clear
+      .then(() => this._hass.callService(id.split(".")[0], on ? "turn_on" : "turn_off", { entity_id: id }))
       .catch((err) => {
         this._targetPending = null;
         this._update();
@@ -370,6 +452,7 @@ class HourlyTimerCard extends HTMLElement {
         endAt: this._preview.endAt ?? startAt + this._preview.duration * MINUTE,
         duration: this._preview.duration,
         extend: this._preview.extend,
+        device: Boolean(this._preview.device),
       };
     }
     const t = this._entityTimer();
@@ -797,6 +880,7 @@ class HourlyTimerCard extends HTMLElement {
     if (!this._available) return;
     this._cancelCommit();
     if (this._nudgeExtend(direction)) return;
+    if (this._nudgeDeviceCountdown(direction)) return;
     const v = this._view();
     const startAt = v.mode === "scheduled" ? v.startAt : null;
     const base = ["idle", "off", "manual"].includes(v.mode) ? 0 : (v.endAt - Math.max(v.startAt, Date.now())) / MINUTE;
@@ -839,6 +923,25 @@ class HourlyTimerCard extends HTMLElement {
     return true;
   }
 
+  /**
+   * While a device countdown runs, −/+ add or take away one step from the time
+   * left, to the second (the countdown is set again). Quick presses add up.
+   */
+  _nudgeDeviceCountdown(direction) {
+    if (!this._isDeviceCountdown) return false;
+    const pending = this._preview;
+    const t = this._entityTimer();
+    if (!pending && t.mode !== "running") return false;
+    if (pending && !pending.device) return false; // a drag is still being applied
+    const now = Date.now();
+    const left = pending ? pending.duration : (t.endAt - now) / MINUTE;
+    const step = this._stepAt(left, direction);
+    const duration = Math.min(this._max, Math.max(0, left + direction * step));
+    this._preview = { startAt: null, duration, endAt: now + duration * MINUTE, device: true };
+    this._scheduleCommit();
+    return true;
+  }
+
   _scheduleCommit() {
     this._cancelCommit();
     this._commitTimer = setTimeout(() => {
@@ -871,11 +974,16 @@ class HourlyTimerCard extends HTMLElement {
       return;
     }
     const domain = this.config.entity.split(".")[0];
-    const entityMax = Number(stateObj.attributes.max ?? 1440) || 1440;
-    const duration = Math.min(entityMax, Math.max(0, Math.round(preview.duration)));
+    const exact = Math.min(this._entityMaxMinutes, Math.max(0, preview.duration));
+    const duration = Math.round(exact);
     if (duration === 0 && this._entityTimer().mode === "idle") {
       // Nothing to start or cancel: don't send 0, which would turn the device off.
       this._clearPreview();
+      return;
+    }
+    if (this._isDeviceCountdown) {
+      // −/+ keep the seconds left; other changes are whole minutes.
+      this._sendDeviceCountdown(stateObj, preview.device ? exact : duration);
       return;
     }
 
@@ -902,6 +1010,58 @@ class HourlyTimerCard extends HTMLElement {
     this._hass.callService(...call).catch((err) => {
       this._clearPreview();
       this._els.sub.textContent = `Error: ${err.message || err}`;
+    });
+  }
+
+  /**
+   * Run a device countdown for `minutes` (the device turns itself off at the end).
+   * The device toggles when its countdown ends, so the order matters: turn it on
+   * and wait until it reports on before setting the countdown; to turn it off,
+   * clear the countdown first so it can't switch the device back on.
+   */
+  async _sendDeviceCountdown(stateObj, minutes) {
+    const target = this._targetId;
+    const targetDomain = target.split(".")[0];
+    const entity = this.config.entity;
+    const value = Math.round((minutes * 60) / this._unitSeconds);
+    this._sending = true;
+    this._sentAt = stateObj.last_updated;
+    clearTimeout(this._previewTimeout);
+    this._previewTimeout = setTimeout(() => this._clearPreview(), TARGET_WAIT + 3000);
+    this._update();
+    try {
+      if (value > 0) {
+        if (!this._targetReallyOn()) {
+          await this._hass.callService(targetDomain, "turn_on", { entity_id: target });
+          await this._waitForTarget(true);
+        }
+        await this._hass.callService("number", "set_value", { entity_id: entity, value });
+      } else {
+        await this._hass.callService("number", "set_value", { entity_id: entity, value: 0 });
+        await this._hass.callService(targetDomain, "turn_off", { entity_id: target });
+      }
+    } catch (err) {
+      this._clearPreview();
+      if (this._els && this._els.sub) this._els.sub.textContent = `Error: ${err.message || err}`;
+    }
+  }
+
+  /** The target's reported state, ignoring a toggle we just sent. */
+  _targetReallyOn() {
+    const t = this._hass.states[this._targetId];
+    return Boolean(t) && !["off", "unavailable", "unknown"].includes(t.state);
+  }
+
+  /** Resolve when the target reports on (or off); reject after TARGET_WAIT. */
+  _waitForTarget(on) {
+    const deadline = Date.now() + TARGET_WAIT;
+    return new Promise((resolve, reject) => {
+      const check = () => {
+        if (this._targetReallyOn() === on) resolve();
+        else if (Date.now() > deadline) reject(new Error(`${this._targetId} didn't turn ${on ? "on" : "off"}`));
+        else setTimeout(check, 100);
+      };
+      check();
     });
   }
 
@@ -986,9 +1146,10 @@ class HourlyTimerCard extends HTMLElement {
 
     if (v.preview) {
       this._stopTick();
-      els.stop.hidden = v.extend === undefined || v.mode === "off";
+      const nudged = v.extend !== undefined || v.device;
+      els.stop.hidden = !nudged || v.mode === "off";
       const dragging = Boolean(this._drag);
-      if (v.extend !== undefined && v.mode === "running") {
+      if (nudged && v.mode === "running") {
         els.big.textContent = formatCountdown((v.endAt - now) / 1000);
         els.subPrefix.textContent = "Off at ";
         els.sub.textContent = formatClock(v.endAt);
@@ -1026,7 +1187,7 @@ class HourlyTimerCard extends HTMLElement {
       els.stop.setAttribute("aria-label", "Turn off");
       if (v.approximate) {
         this._stopTick();
-        els.big.textContent = formatMinutes(Number(stateObj.state) || 0);
+        els.big.textContent = formatMinutes(((Number(stateObj.state) || 0) * this._unitSeconds) / 60);
         els.sub.textContent = "Running";
       } else {
         els.big.textContent = formatCountdown((v.endAt - now) / 1000);
@@ -1075,6 +1236,12 @@ class HourlyTimerCard extends HTMLElement {
         : "Drag the ring for a timer";
     } else {
       els.sub.textContent = "Drag the ring to start";
+      const auto = this.config.entity.startsWith("number.") && !this.config.target ? this._autoTarget() : null;
+      if (auto && auto.count > 1) {
+        // A device countdown with several switches on the device: we can't guess which one.
+        els.sub.textContent = `Set "target": this device has ${auto.count} switches`;
+        els.subWrap.classList.add("warn");
+      }
       if (this._canSchedule) els.hint.textContent = "Drag ▶ on the outer ring to start later";
     }
   }
@@ -1248,7 +1415,7 @@ class HourlyTimerCard extends HTMLElement {
       setProg(this._toFrac((t.endAt - now) / MINUTE));
       if (t.approximate) {
         this._stopTick();
-        els.state.textContent = `On · ${formatMinutes(Number(this._stateObj.state) || 0)}`;
+        els.state.textContent = `On · ${formatMinutes(((Number(this._stateObj.state) || 0) * this._unitSeconds) / 60)}`;
       } else {
         els.state.textContent = `${formatCountdown((t.endAt - now) / 1000)} · off at ${formatClock(t.endAt)}`;
         this._startTick();

@@ -103,6 +103,24 @@ The card is compact by default: just the dial. Turn on `show_controls` for **−
 
 To change the ring color, set `--hourly-timer-color` with [card-mod](https://github.com/thomasloven/lovelace-card-mod) or a theme.
 
+### A device's own countdown
+
+Some devices have a countdown of their own: for example, Tuya sockets get a **Countdown** entity per socket ([home-assistant/core#195998](https://github.com/home-assistant/core/pull/195998), in the next Home Assistant release). The card can drive it instead of the integration's timer. The device then turns itself off at the end, even if Home Assistant is down or restarting.
+
+```yaml
+type: custom:hourly-timer-card
+entity: number.kitchen_plug_countdown
+```
+
+- Use the countdown's `number` entity (device class `duration`). The card converts its unit (seconds, minutes or hours) to the minutes on the dial.
+- The card finds the switch on the same device by itself. If the device has more than one switch, light or fan, set `target`, for example `target: switch.kitchen_plug_socket_1`.
+- To start, the card turns the switch on, waits until it reports on, and then sets the countdown. Whenever the card turns the switch off, it clears the countdown first, because a countdown that runs out toggles the device and would turn it back on.
+- No scheduling (▶) in this mode. The countdown is counted from when it was set, so after a Home Assistant restart the time shown may be off until the device reports again.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `target` | found on the device | The switch, light or fan that a device countdown turns on and off. Only needed when the device has more than one. |
+
 ## Using it in automations
 
 The number entity is a regular `number`, so you can start a timer from any automation or script:
