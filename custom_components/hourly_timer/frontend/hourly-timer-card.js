@@ -143,6 +143,7 @@ class HourlyTimerCard extends HTMLElement {
     // (cards configured before the compact default keep them).
     const userPresets = Array.isArray(config.presets) && config.presets.length > 0;
     this._rawConfig = config;
+    this._autoTargetCache = null;
     this.config = {
       max_minutes: 240,
       dial_step: 5,
@@ -329,13 +330,37 @@ class HourlyTimerCard extends HTMLElement {
     const s = this._stateObj;
     const own = reg && reg[this.config.entity];
     if (!own || !own.device_id || !s || s.attributes.device_class !== "duration") return { id: null, count: 0 };
-    if (this._autoTargetCache && this._autoTargetCache.reg === reg) return this._autoTargetCache;
+    const cache = this._autoTargetCache;
+    if (cache && cache.reg === reg && cache.entity === this.config.entity) return cache;
     const found = Object.values(reg).filter(
       (e) => e.device_id === own.device_id && !e.entity_category && !e.hidden &&
         TARGET_DOMAINS.includes(e.entity_id.split(".")[0])
     );
-    this._autoTargetCache = { reg, id: found.length === 1 ? found[0].entity_id : null, count: found.length };
+    this._autoTargetCache = {
+      reg, entity: this.config.entity, id: found.length === 1 ? found[0].entity_id : null, count: found.length,
+    };
     return this._autoTargetCache;
+  }
+
+  /**
+   * A device countdown we can't link to its switch. Its value isn't minutes and
+   * setting it while the device is off would turn it on, so the card sends nothing.
+   */
+  get _needsTarget() {
+    const s = this._stateObj;
+    return Boolean(s) && this.config.entity.startsWith("number.") && !("target_entity" in s.attributes) &&
+      s.attributes.device_class === "duration" && !this._targetId;
+  }
+
+  /** When a device countdown will turn the device on (it is off), or null. */
+  _pendingTurnOn() {
+    const s = this._stateObj;
+    if (!this._isDeviceCountdown || this._targetOn()) return null;
+    const v = Number(s.state) || 0;
+    if (v <= 0) return null;
+    const since = new Date(s.last_changed).getTime();
+    const at = (Number.isNaN(since) ? Date.now() : since) + v * this._unitSeconds * 1000;
+    return at > Date.now() ? at : null;
   }
 
   /**
@@ -681,7 +706,7 @@ class HourlyTimerCard extends HTMLElement {
     });
 
     els.dial.addEventListener("pointerdown", (e) => {
-      if (!this._available) return;
+      if (!this._available || this._needsTarget) return;
       const handle = this._handleAt(e);
       if (!handle) return;
       e.preventDefault();
@@ -877,7 +902,7 @@ class HourlyTimerCard extends HTMLElement {
   }
 
   _nudge(direction) {
-    if (!this._available) return;
+    if (!this._available || this._needsTarget) return;
     this._cancelCommit();
     if (this._nudgeExtend(direction)) return;
     if (this._nudgeDeviceCountdown(direction)) return;
@@ -962,6 +987,10 @@ class HourlyTimerCard extends HTMLElement {
     const stateObj = this._stateObj;
     const preview = this._preview;
     if (!stateObj || !preview) return;
+    if (this._needsTarget) {
+      this._clearPreview();
+      return;
+    }
     if (preview.extend !== undefined) {
       if (preview.extend === 0) {
         this._clearPreview();
@@ -1023,7 +1052,8 @@ class HourlyTimerCard extends HTMLElement {
     const target = this._targetId;
     const targetDomain = target.split(".")[0];
     const entity = this.config.entity;
-    const value = Math.round((minutes * 60) / this._unitSeconds);
+    // A coarse unit (hours) mustn't round a real time down to 0, which means "off".
+    const value = minutes > 0 ? Math.max(1, Math.round((minutes * 60) / this._unitSeconds)) : 0;
     this._sending = true;
     this._sentAt = stateObj.last_updated;
     clearTimeout(this._previewTimeout);
@@ -1112,6 +1142,20 @@ class HourlyTimerCard extends HTMLElement {
     }
     dial.classList.remove("unavailable");
     controls.forEach((b) => (b.disabled = false));
+
+    if (this._needsTarget) {
+      // We can't tell which switch this countdown belongs to: don't let it be set.
+      this._stopTick();
+      const count = this._autoTarget().count;
+      els.big.textContent = "—";
+      els.sub.textContent = count > 1
+        ? `Set "target": this device has ${count} switches`
+        : 'Set "target": the switch this countdown controls';
+      els.subWrap.classList.add("warn");
+      els.stop.hidden = true;
+      controls.forEach((b) => (b.disabled = true));
+      return;
+    }
 
     const now = Date.now();
     const max = this._max;
@@ -1227,6 +1271,18 @@ class HourlyTimerCard extends HTMLElement {
 
     els.big.textContent = "Off";
     els.stop.hidden = true;
+    const turnOnAt = this._pendingTurnOn();
+    if (turnOnAt) {
+      // A countdown set while the device is off (e.g. from the device's app) will turn it on.
+      els.sub.textContent = `Turns on at ${formatClock(turnOnAt)}`;
+      els.subWrap.classList.add("warn");
+      if (this._centerTapEnabled) {
+        els.centerTap.hidden = false;
+        els.centerTap.setAttribute("aria-label", "Turn on");
+      }
+      els.hint.textContent = "Tap to turn on now without a timer";
+      return;
+    }
     if (this._centerTapEnabled) {
       els.sub.textContent = "Tap to turn on";
       els.centerTap.hidden = false;
@@ -1236,12 +1292,6 @@ class HourlyTimerCard extends HTMLElement {
         : "Drag the ring for a timer";
     } else {
       els.sub.textContent = "Drag the ring to start";
-      const auto = this.config.entity.startsWith("number.") && !this.config.target ? this._autoTarget() : null;
-      if (auto && auto.count > 1) {
-        // A device countdown with several switches on the device: we can't guess which one.
-        els.sub.textContent = `Set "target": this device has ${auto.count} switches`;
-        els.subWrap.classList.add("warn");
-      }
       if (this._canSchedule) els.hint.textContent = "Drag ▶ on the outer ring to start later";
     }
   }
