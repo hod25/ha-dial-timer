@@ -612,18 +612,22 @@ class HourlyTimerCard extends HTMLElement {
         /* −/+ sit in the ring's opening at the bottom. */
         .controls {
           position: absolute; left: 0; right: 0; bottom: 15%; display: flex; align-items: center; justify-content: center;
-          gap: clamp(6px, 3.5cqw, 12px); pointer-events: none;
+          gap: clamp(4px, 3.5cqw, 12px); pointer-events: none;
         }
-        .controls .stop { margin-top: 0; width: clamp(28px, 11cqw, 36px); height: clamp(28px, 11cqw, 36px); }
+        .controls .stop { margin-top: 0; width: clamp(24px, 11cqw, 36px); height: clamp(24px, 11cqw, 36px); }
         /* The time sits a little higher so it clears the row below. */
         .with-controls .center { inset: 17% 20% 30%; }
+        /* With −/+ in the opening and nothing below the dial, the card must not end above them. */
+        .with-controls.nothing-below .dial-wrap { margin-bottom: 0; }
         .round {
-          width: clamp(28px, 11cqw, 36px); height: clamp(28px, 11cqw, 36px); border-radius: 50%; cursor: pointer;
-          font-size: clamp(18px, 7cqw, 22px); line-height: 1; padding: 0; pointer-events: auto;
+          width: clamp(24px, 11cqw, 36px); height: clamp(24px, 11cqw, 36px); border-radius: 50%; cursor: pointer;
+          font-size: clamp(16px, 7cqw, 22px); line-height: 1; padding: 0; pointer-events: auto;
           border: 1px solid var(--divider-color); background: none; color: var(--primary-text-color);
         }
         .round:hover { border-color: var(--ht-color); }
         .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 6px; }
+        /* The dial's negative bottom margin makes it overlap what follows: keep these on top so taps reach them. */
+        .chips, .hint { position: relative; z-index: 2; }
         .chips:empty { display: none; }
         .chip {
           border: 1px solid var(--divider-color); border-radius: 16px; padding: 6px 12px; cursor: pointer;
@@ -636,7 +640,7 @@ class HourlyTimerCard extends HTMLElement {
         [hidden] { display: none !important; }
       </style>
 
-      <ha-card class="${this._compact ? "compact" : ""} ${this.config.show_controls ? "with-controls" : "no-controls"}">
+      <ha-card class="${this._compact ? "compact" : ""} ${this.config.show_controls ? "with-controls" : "no-controls"} ${!this.config.show_presets && !this.config.show_hints ? "nothing-below" : ""}">
         <div class="title">${title}</div>
         <div class="dial-wrap">
           <svg class="dial" id="dial" viewBox="-14 -14 228 228" role="slider" tabindex="0"
