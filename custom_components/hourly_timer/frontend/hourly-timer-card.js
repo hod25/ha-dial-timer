@@ -40,7 +40,7 @@
  */
 
 (() => {
-const CARD_VERSION = "3.5.0";
+const CARD_VERSION = "3.6.0";
 const DEFAULT_PRESETS = [15, 30, 60];
 
 // Geometry (SVG user units). The ring is a 270° arc with the gap at the bottom.
