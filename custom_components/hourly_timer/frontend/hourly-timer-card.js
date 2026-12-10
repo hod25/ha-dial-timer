@@ -11,6 +11,9 @@
  * `dial_scale: progressive` moves the first `fine_minutes` (15) one minute at a
  * time and the rest by `dial_step`, each step taking the same space on the ring.
  *
+ * The ⏰ button (top corner) schedules a start at a clock time, such as
+ * tomorrow at 06:30, past the ring's length (`show_start_at: false` hides it).
+ *
  * While a timer runs or waits, −/+ add or take away one step from it, to the
  * second (the integration's `hourly_timer.extend` action).
  *
@@ -94,6 +97,26 @@ const formatElapsed = (seconds) => {
 const formatClock = (ms) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/** "Today", "Tomorrow" or a weekday, for a time within the next week. */
+const formatDay = (ms) => {
+  const day = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const diff = Math.round((day(ms) - day(Date.now())) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Tomorrow";
+  return new Date(ms).toLocaleDateString([], { weekday: "long" });
+};
+
+/** The next time the clock shows "HH:MM": today if it is still ahead, else tomorrow. */
+const nextAt = (hhmm) => {
+  const [h, m] = String(hhmm).split(":").map(Number);
+  const d = new Date();
+  d.setHours(h || 0, m || 0, 0, 0);
+  if (d.getTime() <= Date.now() + 30000) d.setDate(d.getDate() + 1);
+  return d.getTime();
+};
+
+const pad2 = (n) => String(n).padStart(2, "0");
+
 const polar = (angleDeg, radius) => {
   const a = (angleDeg * Math.PI) / 180;
   return [CX + radius * Math.cos(a), CY + radius * Math.sin(a)];
@@ -153,6 +176,7 @@ class HourlyTimerCard extends HTMLElement {
       show_presets: userPresets,
       show_hints: false,
       show_on_time: true,
+      show_start_at: true,
       ...config,
       presets: Array.isArray(config.presets) ? config.presets : DEFAULT_PRESETS,
     };
@@ -223,6 +247,7 @@ class HourlyTimerCard extends HTMLElement {
         { name: "show_presets", selector: { boolean: {} } },
         { name: "show_hints", selector: { boolean: {} } },
         { name: "show_on_time", selector: { boolean: {} } },
+        { name: "show_start_at", selector: { boolean: {} } },
         { name: "hold_action", selector: { ui_action: { default_action: "more-info" } } },
       ],
       computeLabel: (s) => ({
@@ -239,6 +264,7 @@ class HourlyTimerCard extends HTMLElement {
         show_presets: "Show quick times",
         show_hints: "Show hints",
         show_on_time: "Show how long the device has been on",
+        show_start_at: "Show the ⏰ button (turn on at a time)",
         hold_action: "Long press",
       })[s.name],
       computeHelper: (s) => ({
@@ -637,6 +663,48 @@ class HourlyTimerCard extends HTMLElement {
         .hint { text-align: center; font-size: 12px; color: var(--secondary-text-color); margin-top: 10px; }
         .hint:empty { display: none; }
         button:disabled { opacity: 0.4; cursor: default; }
+        /* ⏰ start at a clock time */
+        ha-card { position: relative; }
+        .at-btn {
+          position: absolute; top: 6px; right: 6px; z-index: 3; width: 32px; height: 32px; border-radius: 50%;
+          border: none; background: none; color: var(--secondary-text-color); cursor: pointer; padding: 4px;
+          display: flex; align-items: center; justify-content: center;
+        }
+        .at-btn:hover { background: rgba(127, 127, 127, 0.12); color: var(--ht-color); }
+        .at-btn svg { width: 20px; height: 20px; }
+        /* The panel takes the dial's place, so the card grows to fit it. */
+        .at-panel { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 4px 0; }
+        .at-open > .title, .at-open > .dial-wrap, .at-open > .chips, .at-open > .hint, .at-open > .at-btn { display: none !important; }
+        .at-head { font-size: 15px; font-weight: 500; color: var(--primary-text-color); text-align: center; }
+        .at-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
+        .at-label { font-size: 12px; color: var(--secondary-text-color); text-align: center; margin-bottom: -6px; }
+        .at-time {
+          font: inherit; font-size: 28px; font-weight: 500; font-variant-numeric: tabular-nums; text-align: center;
+          color: var(--primary-text-color); background: rgba(127, 127, 127, 0.1); border: 1px solid transparent;
+          border-radius: 10px; padding: 4px 10px; color-scheme: light dark;
+        }
+        .at-time:focus { outline: none; border-color: var(--ht-color); }
+        .at-durbox {
+          display: inline-flex; align-items: baseline; gap: 4px; padding: 2px 8px; border-radius: 10px;
+          background: rgba(127, 127, 127, 0.1); border: 1px solid transparent; cursor: text;
+          font-size: 16px; font-weight: 500; color: var(--primary-text-color);
+        }
+        .at-durbox:focus-within { border-color: var(--ht-color); }
+        .at-dur {
+          font: inherit; width: 3.2em; text-align: center; border: 0; background: none; color: inherit; padding: 4px 0;
+          font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield;
+        }
+        .at-dur::-webkit-outer-spin-button, .at-dur::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .at-dur:focus { outline: none; }
+        .at-durhint { font-size: 12px; color: var(--secondary-text-color); text-align: center; min-height: 1.2em; margin-top: -6px; }
+        .at-panel .chip.sel { border-color: var(--ht-color); background: var(--ht-color); color: var(--text-primary-color, #fff); }
+        .at-sum { font-size: 13px; color: var(--secondary-text-color); text-align: center; min-height: 1.3em; }
+        .at-actions { display: flex; gap: 8px; justify-content: center; }
+        .at-actions button {
+          font: inherit; font-size: 14px; border-radius: 18px; padding: 7px 16px; cursor: pointer;
+          border: 1px solid var(--divider-color); background: none; color: var(--primary-text-color);
+        }
+        .at-actions .at-go { background: var(--ht-color); border-color: var(--ht-color); color: var(--text-primary-color, #fff); font-weight: 500; }
         [hidden] { display: none !important; }
       </style>
 
@@ -673,6 +741,28 @@ class HourlyTimerCard extends HTMLElement {
         </div>
         <div class="chips" id="chips">${presets}</div>
         <div class="hint" id="hint" ${this.config.show_hints ? "" : "hidden"}></div>
+        <button class="at-btn" id="at-btn" type="button" title="Turn on at a time" aria-label="Turn on at a time" hidden>
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 20a7 7 0 0 1-7-7 7 7 0 0 1 7-7 7 7 0 0 1 7 7 7 7 0 0 1-7 7m0-16a9 9 0 0 0-9 9 9 9 0 0 0 9 9 9 9 0 0 0 9-9 9 9 0 0 0-9-9m.5 4H11v6l4.75 2.85.75-1.23-4-2.37V8M7.88 3.39 6.6 1.86 2 5.71l1.29 1.53 4.59-3.85M22 5.72l-4.6-3.86-1.29 1.53 4.6 3.86L22 5.72Z"/></svg>
+        </button>
+        <div class="at-panel" id="at-panel" role="dialog" aria-label="Turn on at a time" hidden>
+          <div class="at-head">Turn on at</div>
+          <div class="at-row"><input class="at-time" id="at-time" type="time" required></div>
+          <div class="at-label">for</div>
+          <div class="at-row">
+            <button class="round" id="at-minus" type="button" aria-label="Shorter">−</button>
+            <label class="at-durbox" title="Type any number of minutes"><input class="at-dur" id="at-dur" type="number" inputmode="numeric" min="1" step="1" aria-label="Minutes"><span>min</span></label>
+            <button class="round" id="at-plus" type="button" aria-label="Longer">+</button>
+          </div>
+          <div class="at-durhint" id="at-durhint"></div>
+          <div class="at-row chips" id="at-chips" style="margin-top:0">${(this.config.presets || [])
+            .map((p) => `<button class="chip" type="button" data-minutes="${Number(p)}">${formatMinutes(p)}</button>`)
+            .join("")}</div>
+          <div class="at-sum" id="at-sum"></div>
+          <div class="at-actions">
+            <button type="button" id="at-cancel">Cancel</button>
+            <button type="button" class="at-go" id="at-go">Schedule</button>
+          </div>
+        </div>
       </ha-card>
     `;
 
@@ -695,8 +785,17 @@ class HourlyTimerCard extends HTMLElement {
       plus: $("plus"),
       chips: $("chips"),
       hint: $("hint"),
+      card: this.shadowRoot.querySelector("ha-card"),
+      atBtn: $("at-btn"),
+      atPanel: $("at-panel"),
+      atTime: $("at-time"),
+      atDur: $("at-dur"),
+      atDurHint: $("at-durhint"),
+      atChips: $("at-chips"),
+      atSum: $("at-sum"),
     };
     this._bindEvents();
+    this._bindStartAt();
   }
 
   _bindEvents() {
@@ -778,6 +877,109 @@ class HourlyTimerCard extends HTMLElement {
       };
       this._send();
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // ⏰ Turn on at a clock time
+  // ---------------------------------------------------------------------------
+
+  get _showStartAt() {
+    return this.config.show_start_at !== false && this._canSchedule;
+  }
+
+  _bindStartAt() {
+    const els = this._els;
+    const $ = (id) => this.shadowRoot.getElementById(id);
+    els.atBtn.addEventListener("click", () => this._openStartAt());
+    $("at-cancel").addEventListener("click", () => this._closeStartAt());
+    $("at-go").addEventListener("click", () => this._commitStartAt());
+    $("at-minus").addEventListener("click", () => this._setAtDuration(this._atStepTo(-1)));
+    $("at-plus").addEventListener("click", () => this._setAtDuration(this._atStepTo(1)));
+    // Typed minutes: apply while typing (without rewriting the field), tidy up on leave.
+    els.atDur.addEventListener("input", () => {
+      const v = Number(els.atDur.value);
+      if (Number.isFinite(v) && v >= 1) this._setAtDuration(v, true);
+    });
+    els.atDur.addEventListener("change", () => this._setAtDuration(Number(els.atDur.value) || this._atDuration));
+    els.atDur.addEventListener("focus", () => els.atDur.select());
+    els.atTime.addEventListener("input", () => this._updateStartAt());
+    els.atChips.addEventListener("click", (e) => {
+      const chip = e.target.closest(".chip");
+      if (chip) this._setAtDuration(Number(chip.dataset.minutes));
+    });
+    els.atPanel.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this._closeStartAt();
+      if (e.key === "Enter") this._commitStartAt();
+    });
+  }
+
+  /** −/+ in the panel: 5-minute steps up to an hour, then 15; a typed odd value snaps to the next step. */
+  _atStepTo(direction) {
+    const d = this._atDuration;
+    const step = direction > 0 ? (d < 60 ? 5 : 15) : (d <= 60 ? 5 : 15);
+    return direction > 0 ? Math.floor(d / step) * step + step : Math.ceil(d / step) * step - step;
+  }
+
+  _openStartAt() {
+    const els = this._els;
+    const v = this._view();
+    let at;
+    if (v.mode === "scheduled") {
+      at = new Date(v.startAt);
+      this._atDuration = Math.round((v.endAt - v.startAt) / MINUTE);
+    } else {
+      // Remember the last time chosen (e.g. 06:30 every evening); else the next round hour.
+      const last = this._lastAt;
+      at = new Date();
+      if (last) at.setHours(last[0], last[1], 0, 0);
+      else at.setHours(at.getHours() + 1, 0, 0, 0);
+      this._atDuration = this._lastAtDuration || this._defaultDuration();
+    }
+    els.atTime.value = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
+    els.atPanel.hidden = false;
+    els.card.classList.add("at-open");
+    this._updateStartAt();
+    els.atTime.focus();
+  }
+
+  _closeStartAt() {
+    this._els.atPanel.hidden = true;
+    this._els.card.classList.remove("at-open");
+    this._els.atBtn.focus();
+  }
+
+  _setAtDuration(minutes, typing = false) {
+    this._atDuration = Math.min(this._entityMaxMinutes, Math.max(1, Math.round(minutes)));
+    this._updateStartAt(typing);
+  }
+
+  _updateStartAt(typing = false) {
+    const els = this._els;
+    if (!typing) els.atDur.value = String(this._atDuration);
+    els.atDur.max = String(this._entityMaxMinutes);
+    els.atDurHint.textContent = this._atDuration >= 60 ? `= ${formatMinutes(this._atDuration)}` : "";
+    els.atChips.querySelectorAll(".chip").forEach((c) =>
+      c.classList.toggle("sel", Number(c.dataset.minutes) === this._atDuration));
+    if (!els.atTime.value) {
+      els.atSum.textContent = "";
+      return;
+    }
+    const start = nextAt(els.atTime.value);
+    const end = start + this._atDuration * MINUTE;
+    els.atSum.textContent = `${formatDay(start)} ${formatClock(start)} → ${formatClock(end)}`;
+  }
+
+  _commitStartAt() {
+    const els = this._els;
+    if (!els.atTime.value || !this._available) return;
+    const [h, m] = els.atTime.value.split(":").map(Number);
+    this._lastAt = [h, m];
+    this._lastAtDuration = this._atDuration;
+    this._cancelCommit();
+    this._preview = { startAt: nextAt(els.atTime.value), duration: this._atDuration };
+    els.atPanel.hidden = true;
+    els.card.classList.remove("at-open");
+    this._send();
   }
 
   /**
@@ -1134,6 +1336,7 @@ class HourlyTimerCard extends HTMLElement {
     els.centerTap.hidden = true;
     const controls = [els.minus, els.plus, ...els.chips.querySelectorAll("button")];
     dial.classList.toggle("no-schedule", !this._canSchedule);
+    els.atBtn.hidden = !this._showStartAt || !this._available;
 
     if (!this._available) {
       this._stopTick();
@@ -1205,7 +1408,8 @@ class HourlyTimerCard extends HTMLElement {
         els.big.textContent = "Off";
         els.sub.textContent = this._sending ? "Turning off…" : "";
       } else if (v.mode === "scheduled") {
-        els.cap.textContent = "Starts at";
+        const day = formatDay(v.startAt);
+        els.cap.textContent = day === "Today" ? "Starts at" : `Starts ${day.toLowerCase()} at`;
         els.big.textContent = formatClock(v.startAt);
         els.sub.textContent = `for ${formatMinutes(v.duration)}`;
         if (!dragging) els.hint.textContent = this._sending ? "Scheduling…" : "";
@@ -1219,9 +1423,18 @@ class HourlyTimerCard extends HTMLElement {
     }
 
     if (v.mode === "scheduled") {
-      els.cap.textContent = "Starts in";
-      els.big.textContent = formatCountdown((v.startAt - now) / 1000);
-      els.sub.textContent = `${formatClock(v.startAt)} → ${formatClock(v.endAt)}`;
+      if (v.startAt - now > max * MINUTE) {
+        // Past the ring (e.g. tomorrow morning): the clock time says more than a long countdown.
+        const day = formatDay(v.startAt);
+        els.cap.textContent = day === "Today" ? "Starts at" : `Starts ${day.toLowerCase()} at`;
+        els.big.textContent = formatClock(v.startAt);
+        els.subPrefix.textContent = "for ";
+        els.sub.textContent = formatMinutes((v.endAt - v.startAt) / MINUTE);
+      } else {
+        els.cap.textContent = "Starts in";
+        els.big.textContent = formatCountdown((v.startAt - now) / 1000);
+        els.sub.textContent = `${formatClock(v.startAt)} → ${formatClock(v.endAt)}`;
+      }
       els.stop.hidden = false;
       els.stop.title = "Cancel";
       els.stop.setAttribute("aria-label", "Cancel");
