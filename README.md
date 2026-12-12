@@ -97,6 +97,7 @@ The card is compact by default: just the dial. Turn on `show_controls` for **−
 | `show_presets` | `false` | Show quick-time buttons under the dial. It turns on by itself when you set `presets`. |
 | `presets` | `[15, 30, 60]` | Minutes for the quick-time buttons. |
 | `show_hints` | `false` | Show a help line under the dial. |
+| `show_start_at` | `true` | Show a ⏰ button in the corner. It opens a panel to turn the device on at a set time (today, or tomorrow if that time has passed) for a set number of minutes: type the minutes or use **−/+** and the quick times. The card remembers the last time and length you chose. |
 | `show_on_time` | `true` | While the device is on, show how long it has been on: counting up in the middle of the dial when there is no timer, and above the countdown when there is one. It is taken from the device's last state change, so it starts again after a Home Assistant restart. |
 | `hold_action` | `more-info` | What a long press on the dial's center or on the tile does. By default it opens Home Assistant's more-info dialog for the device the timer controls. It takes Home Assistant's usual actions (`navigate`, `toggle`, `perform-action`…), and `action: none` turns it off. |
 | `center_tap` | `toggle` | `toggle`: tapping the center turns the device on or off without a timer. `none`: the center does nothing. Use `none` for devices that must never stay on without a timer, like a water heater. |
@@ -143,6 +144,8 @@ data:
   duration: 45
   start_in: 60
 ```
+
+The card's ⏰ button (`show_start_at`) does the same with `start_at`, so you can pick a time further away than the ring reaches, such as tomorrow at 06:30.
 
 If a timer is running when you schedule a new one, the device is turned off until the new start time.
 
