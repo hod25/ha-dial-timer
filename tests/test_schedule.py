@@ -97,6 +97,20 @@ async def test_start_in_zero_starts_now(hass: HomeAssistant, loaded_entry) -> No
     assert hass.states.get(NUMBER).attributes["starts_at"] is None
 
 
+async def test_start_in_one_minute_waits(
+    hass: HomeAssistant, loaded_entry, freezer: FrozenDateTimeFactory
+) -> None:
+    """A start one minute away waits for it instead of starting now."""
+    await _schedule(hass, duration=10, start_in=1)
+    assert hass.states.get(TARGET).state == STATE_OFF
+    assert hass.states.get(NUMBER).attributes["starts_at"] is not None
+
+    await _advance(hass, freezer, 0.9)
+    assert hass.states.get(TARGET).state == STATE_OFF
+    await _advance(hass, freezer, 0.2)
+    assert hass.states.get(TARGET).state == STATE_ON
+
+
 async def test_start_in_and_start_at_are_exclusive(
     hass: HomeAssistant, loaded_entry
 ) -> None:

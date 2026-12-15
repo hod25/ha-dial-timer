@@ -220,13 +220,13 @@ class HourlyTimer:
     async def async_schedule(self, start: datetime, duration: int) -> None:
         """Turn the target on at `start` for `duration` minutes.
 
-        A start time in the past (or within the next minute) starts now.
+        A start time that has already passed starts now.
         Scheduling while a timer is running turns the target off until the
         new start time.
         """
         duration = min(max(int(duration), 1), MAX_DURATION)
         start = dt_util.as_utc(start)
-        if start <= dt_util.utcnow() + timedelta(minutes=1):
+        if start <= dt_util.utcnow():
             await self.async_start(duration)
             return
 

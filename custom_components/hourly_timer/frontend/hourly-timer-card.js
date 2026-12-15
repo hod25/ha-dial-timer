@@ -111,7 +111,9 @@ const nextAt = (hhmm) => {
   const [h, m] = String(hhmm).split(":").map(Number);
   const d = new Date();
   d.setHours(h || 0, m || 0, 0, 0);
-  if (d.getTime() <= Date.now() + 30000) d.setDate(d.getDate() + 1);
+  // Only a time before the current minute moves to tomorrow: the current
+  // minute starts now, the next one starts in under a minute.
+  if (d.getTime() <= Date.now() - MINUTE) d.setDate(d.getDate() + 1);
   return d.getTime();
 };
 
